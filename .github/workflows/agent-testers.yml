@@ -243,8 +243,21 @@ jobs:
         if: always()
         with: { name: build-log-ios, path: results.enc/, retention-days: 7 }
 
+  # LoopCut: sample clips for the phones' galleries, built once from media/talk.wav
+  # (scripts/make_media.sh). No media/talk.wav: no artifact, and the testers start empty.
+  media:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Sample clips
+        run: if [ -f media/talk.wav ]; then bash scripts/make_media.sh; else echo "No media/talk.wav: no sample clips"; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: sample-media, path: sample-media/, if-no-files-found: ignore, retention-days: 3 }
+
   android:
-    needs: [plan, build-android]
+    needs: [plan, build-android, media]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -260,6 +273,9 @@ jobs:
       - name: Decrypt APK
         env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
         run: openssl enc -d -aes-256-cbc -pbkdf2 -in app.apk.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
+      - uses: actions/download-artifact@v4   # LoopCut sample clips (scripts/android/run_agent.sh pushes them)
+        continue-on-error: true
+        with: { name: sample-media, path: sample-media }
       - run: pip install -q pillow && npm install -g --silent @anthropic-ai/claude-code
 
       # The emulator resolves DNS through the host (-dns-server 127.0.0.1):
@@ -381,7 +397,7 @@ jobs:
         with: { name: "results-${{ matrix.persona }}", path: results.enc/, retention-days: 14 }
 
   ios:
-    needs: [plan, build-ios]
+    needs: [plan, build-ios, media]
     runs-on: macos-15
     timeout-minutes: 120
     strategy:
@@ -444,6 +460,14 @@ jobs:
             d com.apple.Preferences $k -bool YES; d com.apple.keyboard.preferences $k -bool YES
           done
           xcrun simctl shutdown "$UDID" && xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+
+      - uses: actions/download-artifact@v4   # LoopCut sample clips
+        continue-on-error: true
+        with: { name: sample-media, path: sample-media }
+      - name: Sample clips into Photos
+        run: |
+          shopt -s nullglob
+          for f in sample-media/*.mp4; do xcrun simctl addmedia "$UDID" "$f" && echo "Added $(basename "$f")"; done
 
       - name: Bug report to reproduce
         if: inputs.bug_report != ''
